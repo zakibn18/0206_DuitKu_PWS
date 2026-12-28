@@ -7,6 +7,7 @@ const router = express.Router();
 router.use(verifyToken);
 
 router.get('/', savingsGoalController.getSavingsGoals);
+router.get('/:id', savingsGoalController.getSavingsGoalById);
 router.post('/', savingsGoalController.createSavingsGoal);
 router.put('/:id', savingsGoalController.updateSavingsGoal);
 router.patch('/:id/deposit', savingsGoalController.depositSavingsGoal);

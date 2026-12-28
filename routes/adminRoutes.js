@@ -9,6 +9,7 @@ router.use(verifyToken, isAdmin);
 router.get('/stats', adminController.getStats);
 
 router.get('/categories', adminController.getDefaultCategories);
+router.get('/categories/:id', adminController.getDefaultCategoryById);
 router.post('/categories', adminController.createDefaultCategory);
 router.put('/categories/:id', adminController.updateDefaultCategory);
 router.delete('/categories/:id', adminController.deleteDefaultCategory);

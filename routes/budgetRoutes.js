@@ -7,6 +7,7 @@ const router = express.Router();
 router.use(verifyToken);
 
 router.get('/', budgetController.getBudgets);
+router.get('/:id', budgetController.getBudgetById);
 router.post('/', budgetController.createBudget);
 router.put('/:id', budgetController.updateBudget);
 router.delete('/:id', budgetController.deleteBudget);
