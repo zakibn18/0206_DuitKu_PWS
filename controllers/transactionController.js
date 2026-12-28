@@ -1,4 +1,5 @@
-const db = require('../config/db');
+const { Op, fn, col, where: sqlWhere, literal } = require('sequelize');
+const { sequelize, Transaction, Wallet, Category } = require('../models');
 const { isValidUuid, isValidDateString } = require('../utils/validators');
 
 const ALLOWED_TRANSACTION_TYPES = ['income', 'expense'];
@@ -10,6 +11,27 @@ const ALLOWED_TRANSACTION_TYPES = ['income', 'expense'];
  * @returns {number}
  */
 const getBalanceDelta = (type, amount) => (type === 'income' ? amount : -amount);
+
+const formatTransaction = (row) => {
+  const plain = row.toJSON ? row.toJSON() : row;
+  return {
+    id: plain.id,
+    user_id: plain.user_id,
+    wallet_id: plain.wallet_id,
+    wallet_name: plain.wallet?.name ?? null,
+    wallet_type: plain.wallet?.type ?? null,
+    category_id: plain.category_id,
+    category_name: plain.category?.name ?? null,
+    category_icon: plain.category?.icon ?? null,
+    category_color: plain.category?.color ?? null,
+    type: plain.type,
+    amount: Number(plain.amount),
+    transaction_date: plain.transaction_date,
+    note: plain.note,
+    created_at: plain.created_at,
+    updated_at: plain.updated_at,
+  };
+};
 
 /**
  * Validate transaction payload for create or update.
@@ -81,57 +103,48 @@ const validateTransactionPayload = (
 /**
  * Fetch a single transaction joined with wallet and category details.
  */
-const fetchTransactionById = async (executor, transactionId, userId) => {
-  const result = await executor.query(
-    `SELECT
-       t.id,
-       t.user_id,
-       t.wallet_id,
-       w.name AS wallet_name,
-       w.type AS wallet_type,
-       t.category_id,
-       c.name AS category_name,
-       c.icon AS category_icon,
-       c.color AS category_color,
-       t.type,
-       t.amount::float8 AS amount,
-       TO_CHAR(t.transaction_date, 'YYYY-MM-DD') AS transaction_date,
-       t.note,
-       t.created_at,
-       t.updated_at
-     FROM transactions t
-     INNER JOIN wallets w ON w.id = t.wallet_id
-     INNER JOIN categories c ON c.id = t.category_id
-     WHERE t.id = $1 AND t.user_id = $2`,
-    [transactionId, userId]
-  );
+const fetchTransactionById = async (transactionId, userId, dbTransaction) => {
+  const row = await Transaction.findOne({
+    where: { id: transactionId, user_id: userId },
+    include: [
+      { model: Wallet, as: 'wallet', attributes: ['name', 'type'] },
+      { model: Category, as: 'category', attributes: ['name', 'icon', 'color'] },
+    ],
+    transaction: dbTransaction,
+  });
 
-  return result.rows[0] || null;
+  return row ? formatTransaction(row) : null;
 };
 
 /**
  * Verify wallet ownership and category accessibility + type compatibility inside a DB transaction.
  */
-const verifyWalletAndCategory = async (client, userId, walletId, categoryId, type) => {
-  const walletResult = await client.query(
-    'SELECT id FROM wallets WHERE id = $1 AND user_id = $2 FOR UPDATE',
-    [walletId, userId]
-  );
+const verifyWalletAndCategory = async (dbTransaction, userId, walletId, categoryId, type) => {
+  const wallet = await Wallet.findOne({
+    where: { id: walletId, user_id: userId },
+    attributes: ['id'],
+    lock: dbTransaction.LOCK.UPDATE,
+    transaction: dbTransaction,
+  });
 
-  if (walletResult.rows.length === 0) {
+  if (!wallet) {
     return { status: 404, error: 'Dompet tidak ditemukan.' };
   }
 
-  const categoryResult = await client.query(
-    'SELECT id, type FROM categories WHERE id = $1 AND (user_id IS NULL OR user_id = $2)',
-    [categoryId, userId]
-  );
+  const category = await Category.findOne({
+    where: {
+      id: categoryId,
+      [Op.or]: [{ user_id: null }, { user_id: userId }],
+    },
+    attributes: ['id', 'type'],
+    transaction: dbTransaction,
+  });
 
-  if (categoryResult.rows.length === 0) {
+  if (!category) {
     return { status: 404, error: 'Kategori tidak ditemukan.' };
   }
 
-  if (categoryResult.rows[0].type !== type) {
+  if (category.type !== type) {
     return {
       status: 400,
       error: 'Tipe transaksi tidak sesuai dengan tipe kategori yang dipilih.',
@@ -151,29 +164,7 @@ const getTransactions = async (req, res) => {
     const userId = req.user.id;
     const { month, year, type, wallet_id, category_id, search } = req.query;
 
-    const params = [userId];
-    let queryText = `
-      SELECT
-        t.id,
-        t.user_id,
-        t.wallet_id,
-        w.name AS wallet_name,
-        w.type AS wallet_type,
-        t.category_id,
-        c.name AS category_name,
-        c.icon AS category_icon,
-        c.color AS category_color,
-        t.type,
-        t.amount::float8 AS amount,
-        TO_CHAR(t.transaction_date, 'YYYY-MM-DD') AS transaction_date,
-        t.note,
-        t.created_at,
-        t.updated_at
-      FROM transactions t
-      INNER JOIN wallets w ON w.id = t.wallet_id
-      INNER JOIN categories c ON c.id = t.category_id
-      WHERE t.user_id = $1
-    `;
+    const conditions = [{ user_id: userId }];
 
     if (month !== undefined && month !== '') {
       const parsedMonth = Number(month);
@@ -183,8 +174,7 @@ const getTransactions = async (req, res) => {
           message: 'Parameter bulan harus berupa angka 1 sampai 12.',
         });
       }
-      params.push(parsedMonth);
-      queryText += ` AND EXTRACT(MONTH FROM t.transaction_date) = $${params.length}`;
+      conditions.push(sqlWhere(fn('EXTRACT', literal('MONTH FROM "Transaction"."transaction_date"')), parsedMonth));
     }
 
     if (year !== undefined && year !== '') {
@@ -195,8 +185,7 @@ const getTransactions = async (req, res) => {
           message: 'Parameter tahun tidak valid.',
         });
       }
-      params.push(parsedYear);
-      queryText += ` AND EXTRACT(YEAR FROM t.transaction_date) = $${params.length}`;
+      conditions.push(sqlWhere(fn('EXTRACT', literal('YEAR FROM "Transaction"."transaction_date"')), parsedYear));
     }
 
     if (typeof type === 'string' && type.trim().length > 0) {
@@ -207,8 +196,7 @@ const getTransactions = async (req, res) => {
           message: 'Filter tipe transaksi tidak valid. Pilihan: income atau expense.',
         });
       }
-      params.push(normalizedType);
-      queryText += ` AND t.type = $${params.length}`;
+      conditions.push({ type: normalizedType });
     }
 
     if (typeof wallet_id === 'string' && wallet_id.trim().length > 0) {
@@ -218,8 +206,7 @@ const getTransactions = async (req, res) => {
           message: 'Format ID dompet tidak valid.',
         });
       }
-      params.push(wallet_id.trim());
-      queryText += ` AND t.wallet_id = $${params.length}`;
+      conditions.push({ wallet_id: wallet_id.trim() });
     }
 
     if (typeof category_id === 'string' && category_id.trim().length > 0) {
@@ -229,23 +216,35 @@ const getTransactions = async (req, res) => {
           message: 'Format ID kategori tidak valid.',
         });
       }
-      params.push(category_id.trim());
-      queryText += ` AND t.category_id = $${params.length}`;
+      conditions.push({ category_id: category_id.trim() });
     }
 
     if (typeof search === 'string' && search.trim().length > 0) {
-      params.push(`%${search.trim()}%`);
-      queryText += ` AND (COALESCE(t.note, '') ILIKE $${params.length} OR c.name ILIKE $${params.length})`;
+      const pattern = `%${search.trim()}%`;
+      conditions.push({
+        [Op.or]: [
+          { note: { [Op.iLike]: pattern } },
+          sqlWhere(col('category.name'), { [Op.iLike]: pattern }),
+        ],
+      });
     }
 
-    queryText += ' ORDER BY t.transaction_date DESC, t.created_at DESC';
-
-    const result = await db.query(queryText, params);
+    const rows = await Transaction.findAll({
+      where: { [Op.and]: conditions },
+      include: [
+        { model: Wallet, as: 'wallet', attributes: ['name', 'type'] },
+        { model: Category, as: 'category', attributes: ['name', 'icon', 'color'] },
+      ],
+      order: [
+        ['transaction_date', 'DESC'],
+        ['created_at', 'DESC'],
+      ],
+    });
 
     return res.status(200).json({
       success: true,
       data: {
-        transactions: result.rows,
+        transactions: rows.map(formatTransaction),
       },
     });
   } catch (err) {
@@ -271,7 +270,7 @@ const getTransactionById = async (req, res) => {
       });
     }
 
-    const transaction = await fetchTransactionById(db, id, req.user.id);
+    const transaction = await fetchTransactionById(id, req.user.id);
     if (!transaction) {
       return res.status(404).json({
         success: false,
@@ -309,14 +308,12 @@ const createTransaction = async (req, res) => {
 
   const { wallet_id, category_id, type, amount, transaction_date, note } = validation.data;
   const userId = req.user.id;
-  const client = await db.getClient();
+  const t = await sequelize.transaction();
 
   try {
-    await client.query('BEGIN');
-
-    const relationCheck = await verifyWalletAndCategory(client, userId, wallet_id, category_id, type);
+    const relationCheck = await verifyWalletAndCategory(t, userId, wallet_id, category_id, type);
     if (relationCheck.error) {
-      await client.query('ROLLBACK');
+      await t.rollback();
       return res.status(relationCheck.status).json({
         success: false,
         message: relationCheck.error,
@@ -324,21 +321,28 @@ const createTransaction = async (req, res) => {
     }
 
     const delta = getBalanceDelta(type, amount);
-    await client.query(
-      'UPDATE wallets SET balance = balance + $1 WHERE id = $2 AND user_id = $3',
-      [delta, wallet_id, userId]
+    await Wallet.increment('balance', {
+      by: delta,
+      where: { id: wallet_id, user_id: userId },
+      transaction: t,
+    });
+
+    const created = await Transaction.create(
+      {
+        user_id: userId,
+        wallet_id,
+        category_id,
+        type,
+        amount,
+        transaction_date,
+        note,
+      },
+      { transaction: t }
     );
 
-    const insertResult = await client.query(
-      `INSERT INTO transactions (user_id, wallet_id, category_id, type, amount, transaction_date, note)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       RETURNING id`,
-      [userId, wallet_id, category_id, type, amount, transaction_date, note]
-    );
+    const createdTransaction = await fetchTransactionById(created.id, userId, t);
 
-    const createdTransaction = await fetchTransactionById(client, insertResult.rows[0].id, userId);
-
-    await client.query('COMMIT');
+    await t.commit();
 
     return res.status(201).json({
       success: true,
@@ -348,14 +352,12 @@ const createTransaction = async (req, res) => {
       },
     });
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => {});
+    await t.rollback().catch(() => {});
     console.error('createTransaction error:', err);
     return res.status(500).json({
       success: false,
       message: 'Terjadi kesalahan pada server saat mencatat transaksi.',
     });
-  } finally {
-    client.release();
   }
 };
 
@@ -381,53 +383,49 @@ const updateTransaction = async (req, res) => {
   }
 
   const userId = req.user.id;
-  const client = await db.getClient();
+  const t = await sequelize.transaction();
 
   try {
-    await client.query('BEGIN');
+    const oldTrx = await Transaction.findOne({
+      where: { id, user_id: userId },
+      lock: t.LOCK.UPDATE,
+      transaction: t,
+    });
 
-    const existingResult = await client.query(
-      `SELECT id, wallet_id, category_id, type, amount::float8 AS amount,
-              TO_CHAR(transaction_date, 'YYYY-MM-DD') AS transaction_date, note
-       FROM transactions
-       WHERE id = $1 AND user_id = $2
-       FOR UPDATE`,
-      [id, userId]
-    );
-
-    if (existingResult.rows.length === 0) {
-      await client.query('ROLLBACK');
+    if (!oldTrx) {
+      await t.rollback();
       return res.status(404).json({
         success: false,
         message: 'Transaksi tidak ditemukan.',
       });
     }
 
-    const oldTrx = existingResult.rows[0];
     const nextWalletId = validation.data.wallet_id ?? oldTrx.wallet_id;
     const nextCategoryId = validation.data.category_id ?? oldTrx.category_id;
     const nextType = validation.data.type ?? oldTrx.type;
-    const nextAmount = validation.data.amount ?? oldTrx.amount;
+    const nextAmount = validation.data.amount ?? Number(oldTrx.amount);
     const nextDate = validation.data.transaction_date ?? oldTrx.transaction_date;
     const nextNote = validation.data.note !== undefined ? validation.data.note : oldTrx.note;
 
     // Lock old wallet if wallet changed
     if (nextWalletId !== oldTrx.wallet_id) {
-      await client.query(
-        'SELECT id FROM wallets WHERE id = $1 AND user_id = $2 FOR UPDATE',
-        [oldTrx.wallet_id, userId]
-      );
+      await Wallet.findOne({
+        where: { id: oldTrx.wallet_id, user_id: userId },
+        attributes: ['id'],
+        lock: t.LOCK.UPDATE,
+        transaction: t,
+      });
     }
 
     const relationCheck = await verifyWalletAndCategory(
-      client,
+      t,
       userId,
       nextWalletId,
       nextCategoryId,
       nextType
     );
     if (relationCheck.error) {
-      await client.query('ROLLBACK');
+      await t.rollback();
       return res.status(relationCheck.status).json({
         success: false,
         message: relationCheck.error,
@@ -436,28 +434,35 @@ const updateTransaction = async (req, res) => {
 
     // Reverse old transaction effect on previous wallet
     const reverseOldDelta = -getBalanceDelta(oldTrx.type, Number(oldTrx.amount));
-    await client.query(
-      'UPDATE wallets SET balance = balance + $1 WHERE id = $2 AND user_id = $3',
-      [reverseOldDelta, oldTrx.wallet_id, userId]
-    );
+    await Wallet.increment('balance', {
+      by: reverseOldDelta,
+      where: { id: oldTrx.wallet_id, user_id: userId },
+      transaction: t,
+    });
 
     // Apply new transaction effect on target wallet
     const newDelta = getBalanceDelta(nextType, nextAmount);
-    await client.query(
-      'UPDATE wallets SET balance = balance + $1 WHERE id = $2 AND user_id = $3',
-      [newDelta, nextWalletId, userId]
+    await Wallet.increment('balance', {
+      by: newDelta,
+      where: { id: nextWalletId, user_id: userId },
+      transaction: t,
+    });
+
+    await oldTrx.update(
+      {
+        wallet_id: nextWalletId,
+        category_id: nextCategoryId,
+        type: nextType,
+        amount: nextAmount,
+        transaction_date: nextDate,
+        note: nextNote,
+      },
+      { transaction: t }
     );
 
-    await client.query(
-      `UPDATE transactions
-       SET wallet_id = $1, category_id = $2, type = $3, amount = $4, transaction_date = $5, note = $6
-       WHERE id = $7 AND user_id = $8`,
-      [nextWalletId, nextCategoryId, nextType, nextAmount, nextDate, nextNote, id, userId]
-    );
+    const updatedTransaction = await fetchTransactionById(id, userId, t);
 
-    const updatedTransaction = await fetchTransactionById(client, id, userId);
-
-    await client.query('COMMIT');
+    await t.commit();
 
     return res.status(200).json({
       success: true,
@@ -467,14 +472,12 @@ const updateTransaction = async (req, res) => {
       },
     });
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => {});
+    await t.rollback().catch(() => {});
     console.error('updateTransaction error:', err);
     return res.status(500).json({
       success: false,
       message: 'Terjadi kesalahan pada server saat memperbarui transaksi.',
     });
-  } finally {
-    client.release();
   }
 };
 
@@ -492,52 +495,47 @@ const deleteTransaction = async (req, res) => {
   }
 
   const userId = req.user.id;
-  const client = await db.getClient();
+  const t = await sequelize.transaction();
 
   try {
-    await client.query('BEGIN');
+    const trx = await Transaction.findOne({
+      where: { id, user_id: userId },
+      attributes: ['id', 'wallet_id', 'type', 'amount'],
+      lock: t.LOCK.UPDATE,
+      transaction: t,
+    });
 
-    const existingResult = await client.query(
-      'SELECT id, wallet_id, type, amount::float8 AS amount FROM transactions WHERE id = $1 AND user_id = $2 FOR UPDATE',
-      [id, userId]
-    );
-
-    if (existingResult.rows.length === 0) {
-      await client.query('ROLLBACK');
+    if (!trx) {
+      await t.rollback();
       return res.status(404).json({
         success: false,
         message: 'Transaksi tidak ditemukan.',
       });
     }
 
-    const trx = existingResult.rows[0];
     const reverseDelta = -getBalanceDelta(trx.type, Number(trx.amount));
 
-    await client.query(
-      'UPDATE wallets SET balance = balance + $1 WHERE id = $2 AND user_id = $3',
-      [reverseDelta, trx.wallet_id, userId]
-    );
+    await Wallet.increment('balance', {
+      by: reverseDelta,
+      where: { id: trx.wallet_id, user_id: userId },
+      transaction: t,
+    });
 
-    await client.query(
-      'DELETE FROM transactions WHERE id = $1 AND user_id = $2',
-      [id, userId]
-    );
+    await trx.destroy({ transaction: t });
 
-    await client.query('COMMIT');
+    await t.commit();
 
     return res.status(200).json({
       success: true,
       message: 'Transaksi berhasil dihapus dan saldo dompet telah dipulihkan.',
     });
   } catch (err) {
-    await client.query('ROLLBACK').catch(() => {});
+    await t.rollback().catch(() => {});
     console.error('deleteTransaction error:', err);
     return res.status(500).json({
       success: false,
       message: 'Terjadi kesalahan pada server saat menghapus transaksi.',
     });
-  } finally {
-    client.release();
   }
 };
 

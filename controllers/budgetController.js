@@ -1,5 +1,8 @@
-const db = require('../config/db');
+const { Op, col, where: sqlWhere, fn, literal } = require('sequelize');
+const { Budget, Category, Transaction } = require('../models');
 const { isValidUuid } = require('../utils/validators');
+
+const getPgErrorCode = (err) => err?.parent?.code || err?.original?.code || err?.code;
 
 const getBudgetStatus = (percentage) => {
   if (percentage >= 100) return 'danger';
@@ -7,33 +10,73 @@ const getBudgetStatus = (percentage) => {
   return 'safe';
 };
 
-const formatBudgetRow = (row) => {
-  const limit = Number(row.amount_limit);
-  const spent = Number(row.spent);
-  const percentage = limit > 0 ? Number(((spent / limit) * 100).toFixed(2)) : 0;
+const formatBudgetRow = (row, spent = 0) => {
+  const plain = row.toJSON ? row.toJSON() : row;
+  const limit = Number(plain.amount_limit);
+  const spentAmount = Number(spent);
+  const percentage = limit > 0 ? Number(((spentAmount / limit) * 100).toFixed(2)) : 0;
+
   return {
-    ...row,
+    id: plain.id,
+    user_id: plain.user_id,
+    category_id: plain.category_id,
+    category_name: plain.category?.name ?? plain.category_name ?? null,
+    category_icon: plain.category?.icon ?? plain.category_icon ?? null,
+    category_color: plain.category?.color ?? plain.category_color ?? null,
+    month: plain.month,
+    year: plain.year,
     amount_limit: limit,
-    spent,
-    remaining: limit - spent,
+    spent: spentAmount,
+    remaining: limit - spentAmount,
     percentage,
     status: getBudgetStatus(percentage),
+    created_at: plain.created_at,
+    updated_at: plain.updated_at,
   };
+};
+
+/**
+ * Compute total expense spent for a single budget period.
+ */
+const calculateBudgetSpent = async (userId, categoryId, month, year) => {
+  const total = await Transaction.sum('amount', {
+    where: {
+      [Op.and]: [
+        { user_id: userId, category_id: categoryId, type: 'expense' },
+        sqlWhere(fn('EXTRACT', literal('MONTH FROM "transaction_date"')), month),
+        sqlWhere(fn('EXTRACT', literal('YEAR FROM "transaction_date"')), year),
+      ],
+    },
+  });
+  return Number(total || 0);
+};
+
+/**
+ * Shared helper to fetch a budget with category details and calculated spent total.
+ */
+const fetchBudgetDetail = async (budgetId, userId) => {
+  const budget = await Budget.findOne({
+    where: { id: budgetId, user_id: userId },
+    include: [{ model: Category, as: 'category', attributes: ['name', 'icon', 'color'] }],
+  });
+
+  if (!budget) return null;
+
+  const spent = await calculateBudgetSpent(userId, budget.category_id, budget.month, budget.year);
+  return formatBudgetRow(budget, spent);
 };
 
 const getBudgets = async (req, res) => {
   try {
     const { month, year, search } = req.query;
-    const params = [req.user.id];
-    let whereExtra = '';
+    const conditions = [{ user_id: req.user.id }];
 
     if (month !== undefined && month !== '') {
       const m = Number(month);
       if (!Number.isInteger(m) || m < 1 || m > 12) {
         return res.status(400).json({ success: false, message: 'Parameter bulan harus 1 sampai 12.' });
       }
-      params.push(m);
-      whereExtra += ` AND b.month = $${params.length}`;
+      conditions.push({ month: m });
     }
 
     if (year !== undefined && year !== '') {
@@ -41,51 +84,59 @@ const getBudgets = async (req, res) => {
       if (!Number.isInteger(y) || y < 2000) {
         return res.status(400).json({ success: false, message: 'Parameter tahun tidak valid.' });
       }
-      params.push(y);
-      whereExtra += ` AND b.year = $${params.length}`;
+      conditions.push({ year: y });
     }
 
     if (typeof search === 'string' && search.trim().length > 0) {
-      params.push(`%${search.trim()}%`);
-      whereExtra += ` AND c.name ILIKE $${params.length}`;
+      conditions.push(sqlWhere(col('category.name'), { [Op.iLike]: `%${search.trim()}%` }));
     }
 
-    const result = await db.query(
-      `SELECT
-         b.id,
-         b.user_id,
-         b.category_id,
-         c.name AS category_name,
-         c.icon AS category_icon,
-         c.color AS category_color,
-         b.month,
-         b.year,
-         b.amount_limit::float8 AS amount_limit,
-         COALESCE((
-           SELECT SUM(t.amount)::float8
-           FROM transactions t
-           WHERE t.user_id = b.user_id
-             AND t.category_id = b.category_id
-             AND t.type = 'expense'
-             AND EXTRACT(MONTH FROM t.transaction_date) = b.month
-             AND EXTRACT(YEAR FROM t.transaction_date) = b.year
-         ), 0) AS spent,
-         b.created_at,
-         b.updated_at
-       FROM budgets b
-       INNER JOIN categories c ON c.id = b.category_id
-       WHERE b.user_id = $1${whereExtra}
-       ORDER BY b.year DESC, b.month DESC, c.name ASC`,
-      params
+    const rows = await Budget.findAll({
+      where: { [Op.and]: conditions },
+      include: [{ model: Category, as: 'category', attributes: ['name', 'icon', 'color'] }],
+      order: [
+        ['year', 'DESC'],
+        ['month', 'DESC'],
+        [{ model: Category, as: 'category' }, 'name', 'ASC'],
+      ],
+    });
+
+    const budgets = await Promise.all(
+      rows.map(async (row) => {
+        const spent = await calculateBudgetSpent(req.user.id, row.category_id, row.month, row.year);
+        return formatBudgetRow(row, spent);
+      })
     );
 
     return res.status(200).json({
       success: true,
-      data: { budgets: result.rows.map(formatBudgetRow) },
+      data: { budgets },
     });
   } catch (err) {
     console.error('getBudgets error:', err);
     return res.status(500).json({ success: false, message: 'Gagal mengambil data anggaran.' });
+  }
+};
+
+const getBudgetById = async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!isValidUuid(id)) {
+      return res.status(400).json({ success: false, message: 'Format ID anggaran tidak valid.' });
+    }
+
+    const budget = await fetchBudgetDetail(id, req.user.id);
+    if (!budget) {
+      return res.status(404).json({ success: false, message: 'Anggaran tidak ditemukan.' });
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: { budget },
+    });
+  } catch (err) {
+    console.error('getBudgetById error:', err);
+    return res.status(500).json({ success: false, message: 'Gagal mengambil detail anggaran.' });
   }
 };
 
@@ -110,52 +161,40 @@ const createBudget = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Batas anggaran harus lebih dari 0.' });
     }
 
-    const catResult = await db.query(
-      'SELECT id, type FROM categories WHERE id = $1 AND (user_id IS NULL OR user_id = $2)',
-      [category_id, req.user.id]
-    );
-    if (catResult.rows.length === 0) {
+    const category = await Category.findOne({
+      where: {
+        id: category_id,
+        [Op.or]: [{ user_id: null }, { user_id: req.user.id }],
+      },
+      attributes: ['id', 'type'],
+    });
+    if (!category) {
       return res.status(404).json({ success: false, message: 'Kategori tidak ditemukan.' });
     }
-    if (catResult.rows[0].type !== 'expense') {
-      return res.status(400).json({ success: false, message: 'Anggaran hanya dapat dibuat untuk kategori pengeluaran (expense).' });
+    if (category.type !== 'expense') {
+      return res.status(400).json({
+        success: false,
+        message: 'Anggaran hanya dapat dibuat untuk kategori pengeluaran (expense).',
+      });
     }
 
-    const insertResult = await db.query(
-      `INSERT INTO budgets (user_id, category_id, month, year, amount_limit)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING id`,
-      [req.user.id, category_id, parsedMonth, parsedYear, parsedLimit]
-    );
+    const created = await Budget.create({
+      user_id: req.user.id,
+      category_id,
+      month: parsedMonth,
+      year: parsedYear,
+      amount_limit: parsedLimit,
+    });
 
-    const detail = await db.query(
-      `SELECT
-         b.id, b.user_id, b.category_id,
-         c.name AS category_name, c.icon AS category_icon, c.color AS category_color,
-         b.month, b.year, b.amount_limit::float8 AS amount_limit,
-         COALESCE((
-           SELECT SUM(t.amount)::float8
-           FROM transactions t
-           WHERE t.user_id = b.user_id
-             AND t.category_id = b.category_id
-             AND t.type = 'expense'
-             AND EXTRACT(MONTH FROM t.transaction_date) = b.month
-             AND EXTRACT(YEAR FROM t.transaction_date) = b.year
-         ), 0) AS spent,
-         b.created_at, b.updated_at
-       FROM budgets b
-       INNER JOIN categories c ON c.id = b.category_id
-       WHERE b.id = $1 AND b.user_id = $2`,
-      [insertResult.rows[0].id, req.user.id]
-    );
+    const budget = await fetchBudgetDetail(created.id, req.user.id);
 
     return res.status(201).json({
       success: true,
       message: 'Anggaran bulanan berhasil ditambahkan.',
-      data: { budget: formatBudgetRow(detail.rows[0]) },
+      data: { budget },
     });
   } catch (err) {
-    if (err.code === '23505') {
+    if (err.name === 'SequelizeUniqueConstraintError' || getPgErrorCode(err) === '23505') {
       return res.status(409).json({
         success: false,
         message: 'Anggaran untuk kategori, bulan, dan tahun ini sudah ada.',
@@ -178,41 +217,20 @@ const updateBudget = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Batas anggaran harus lebih dari 0.' });
     }
 
-    const result = await db.query(
-      `UPDATE budgets SET amount_limit = $1
-       WHERE id = $2 AND user_id = $3
-       RETURNING id`,
-      [parsedLimit, id, req.user.id]
+    const [updatedCount] = await Budget.update(
+      { amount_limit: parsedLimit },
+      { where: { id, user_id: req.user.id } }
     );
-    if (result.rows.length === 0) {
+    if (updatedCount === 0) {
       return res.status(404).json({ success: false, message: 'Anggaran tidak ditemukan.' });
     }
 
-    const detail = await db.query(
-      `SELECT
-         b.id, b.user_id, b.category_id,
-         c.name AS category_name, c.icon AS category_icon, c.color AS category_color,
-         b.month, b.year, b.amount_limit::float8 AS amount_limit,
-         COALESCE((
-           SELECT SUM(t.amount)::float8
-           FROM transactions t
-           WHERE t.user_id = b.user_id
-             AND t.category_id = b.category_id
-             AND t.type = 'expense'
-             AND EXTRACT(MONTH FROM t.transaction_date) = b.month
-             AND EXTRACT(YEAR FROM t.transaction_date) = b.year
-         ), 0) AS spent,
-         b.created_at, b.updated_at
-       FROM budgets b
-       INNER JOIN categories c ON c.id = b.category_id
-       WHERE b.id = $1 AND b.user_id = $2`,
-      [id, req.user.id]
-    );
+    const budget = await fetchBudgetDetail(id, req.user.id);
 
     return res.status(200).json({
       success: true,
       message: 'Anggaran berhasil diperbarui.',
-      data: { budget: formatBudgetRow(detail.rows[0]) },
+      data: { budget },
     });
   } catch (err) {
     console.error('updateBudget error:', err);
@@ -227,11 +245,10 @@ const deleteBudget = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Format ID anggaran tidak valid.' });
     }
 
-    const result = await db.query(
-      'DELETE FROM budgets WHERE id = $1 AND user_id = $2 RETURNING id',
-      [id, req.user.id]
-    );
-    if (result.rows.length === 0) {
+    const deletedCount = await Budget.destroy({
+      where: { id, user_id: req.user.id },
+    });
+    if (deletedCount === 0) {
       return res.status(404).json({ success: false, message: 'Anggaran tidak ditemukan.' });
     }
 
@@ -244,6 +261,7 @@ const deleteBudget = async (req, res) => {
 
 module.exports = {
   getBudgets,
+  getBudgetById,
   createBudget,
   updateBudget,
   deleteBudget,

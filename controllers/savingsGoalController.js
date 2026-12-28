@@ -1,12 +1,14 @@
-const db = require('../config/db');
+const { Op } = require('sequelize');
+const { SavingsGoal } = require('../models');
 const { isValidUuid, isValidDateString } = require('../utils/validators');
 
 const formatGoalRow = (row) => {
-  const target = Number(row.target_amount);
-  const current = Number(row.current_amount);
+  const plain = row.toJSON ? row.toJSON() : row;
+  const target = Number(plain.target_amount);
+  const current = Number(plain.current_amount);
   const percentage = target > 0 ? Number(((current / target) * 100).toFixed(2)) : 0;
   return {
-    ...row,
+    ...plain,
     target_amount: target,
     current_amount: current,
     remaining: Math.max(0, target - current),
@@ -14,35 +16,54 @@ const formatGoalRow = (row) => {
   };
 };
 
-const GOAL_SELECT_COLS = `
-  id, user_id, name,
-  target_amount::float8 AS target_amount,
-  current_amount::float8 AS current_amount,
-  TO_CHAR(deadline, 'YYYY-MM-DD') AS deadline,
-  created_at, updated_at
-`;
-
 const getSavingsGoals = async (req, res) => {
   try {
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
-    const params = [req.user.id];
-    let queryText = `SELECT ${GOAL_SELECT_COLS} FROM savings_goals WHERE user_id = $1`;
+    const where = { user_id: req.user.id };
 
     if (search.length > 0) {
-      params.push(`%${search}%`);
-      queryText += ` AND name ILIKE $${params.length}`;
+      where.name = { [Op.iLike]: `%${search}%` };
     }
 
-    queryText += ' ORDER BY deadline ASC, created_at DESC';
+    const rows = await SavingsGoal.findAll({
+      where,
+      order: [
+        ['deadline', 'ASC'],
+        ['created_at', 'DESC'],
+      ],
+    });
 
-    const result = await db.query(queryText, params);
     return res.status(200).json({
       success: true,
-      data: { savings_goals: result.rows.map(formatGoalRow) },
+      data: { savings_goals: rows.map(formatGoalRow) },
     });
   } catch (err) {
     console.error('getSavingsGoals error:', err);
     return res.status(500).json({ success: false, message: 'Gagal mengambil data target tabungan.' });
+  }
+};
+
+const getSavingsGoalById = async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!isValidUuid(id)) {
+      return res.status(400).json({ success: false, message: 'Format ID target tabungan tidak valid.' });
+    }
+
+    const goal = await SavingsGoal.findOne({
+      where: { id, user_id: req.user.id },
+    });
+    if (!goal) {
+      return res.status(404).json({ success: false, message: 'Target tabungan tidak ditemukan.' });
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: { savings_goal: formatGoalRow(goal) },
+    });
+  } catch (err) {
+    console.error('getSavingsGoalById error:', err);
+    return res.status(500).json({ success: false, message: 'Gagal mengambil detail target tabungan.' });
   }
 };
 
@@ -67,17 +88,18 @@ const createSavingsGoal = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Format tanggal tenggat tidak valid (YYYY-MM-DD).' });
     }
 
-    const result = await db.query(
-      `INSERT INTO savings_goals (user_id, name, target_amount, current_amount, deadline)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING ${GOAL_SELECT_COLS}`,
-      [req.user.id, name.trim(), parsedTarget, parsedCurrent, deadline]
-    );
+    const goal = await SavingsGoal.create({
+      user_id: req.user.id,
+      name: name.trim(),
+      target_amount: parsedTarget,
+      current_amount: parsedCurrent,
+      deadline,
+    });
 
     return res.status(201).json({
       success: true,
       message: 'Target tabungan berhasil ditambahkan.',
-      data: { savings_goal: formatGoalRow(result.rows[0]) },
+      data: { savings_goal: formatGoalRow(goal) },
     });
   } catch (err) {
     console.error('createSavingsGoal error:', err);
@@ -92,49 +114,46 @@ const updateSavingsGoal = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Format ID target tabungan tidak valid.' });
     }
 
-    const existing = await db.query(
-      `SELECT ${GOAL_SELECT_COLS} FROM savings_goals WHERE id = $1 AND user_id = $2`,
-      [id, req.user.id]
-    );
-    if (existing.rows.length === 0) {
+    const goal = await SavingsGoal.findOne({
+      where: { id, user_id: req.user.id },
+    });
+    if (!goal) {
       return res.status(404).json({ success: false, message: 'Target tabungan tidak ditemukan.' });
     }
 
-    const curr = existing.rows[0];
     const { name, target_amount, current_amount, deadline } = req.body;
 
-    const nextName = name !== undefined ? (typeof name === 'string' ? name.trim() : '') : curr.name;
+    const nextName = name !== undefined ? (typeof name === 'string' ? name.trim() : '') : goal.name;
     if (!nextName || nextName.length > 100) {
       return res.status(400).json({ success: false, message: 'Nama target tabungan wajib diisi (maks. 100 karakter).' });
     }
 
-    const nextTarget = target_amount !== undefined ? Number(target_amount) : Number(curr.target_amount);
+    const nextTarget = target_amount !== undefined ? Number(target_amount) : Number(goal.target_amount);
     if (!Number.isFinite(nextTarget) || nextTarget <= 0) {
       return res.status(400).json({ success: false, message: 'Nominal target tabungan harus lebih dari 0.' });
     }
 
-    const nextCurrent = current_amount !== undefined ? Number(current_amount) : Number(curr.current_amount);
+    const nextCurrent = current_amount !== undefined ? Number(current_amount) : Number(goal.current_amount);
     if (!Number.isFinite(nextCurrent) || nextCurrent < 0) {
       return res.status(400).json({ success: false, message: 'Nominal terkumpul tidak boleh negatif.' });
     }
 
-    const nextDeadline = deadline !== undefined ? deadline : curr.deadline;
+    const nextDeadline = deadline !== undefined ? deadline : goal.deadline;
     if (!isValidDateString(nextDeadline)) {
       return res.status(400).json({ success: false, message: 'Format tanggal tenggat tidak valid (YYYY-MM-DD).' });
     }
 
-    const result = await db.query(
-      `UPDATE savings_goals
-       SET name = $1, target_amount = $2, current_amount = $3, deadline = $4
-       WHERE id = $5 AND user_id = $6
-       RETURNING ${GOAL_SELECT_COLS}`,
-      [nextName, nextTarget, nextCurrent, nextDeadline, id, req.user.id]
-    );
+    await goal.update({
+      name: nextName,
+      target_amount: nextTarget,
+      current_amount: nextCurrent,
+      deadline: nextDeadline,
+    });
 
     return res.status(200).json({
       success: true,
       message: 'Target tabungan berhasil diperbarui.',
-      data: { savings_goal: formatGoalRow(result.rows[0]) },
+      data: { savings_goal: formatGoalRow(goal) },
     });
   } catch (err) {
     console.error('updateSavingsGoal error:', err);
@@ -158,22 +177,20 @@ const depositSavingsGoal = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Nominal setoran harus lebih dari 0.' });
     }
 
-    const result = await db.query(
-      `UPDATE savings_goals
-       SET current_amount = current_amount + $1
-       WHERE id = $2 AND user_id = $3
-       RETURNING ${GOAL_SELECT_COLS}`,
-      [amount, id, req.user.id]
-    );
-
-    if (result.rows.length === 0) {
+    const goal = await SavingsGoal.findOne({
+      where: { id, user_id: req.user.id },
+    });
+    if (!goal) {
       return res.status(404).json({ success: false, message: 'Target tabungan tidak ditemukan.' });
     }
+
+    await goal.increment('current_amount', { by: amount });
+    await goal.reload();
 
     return res.status(200).json({
       success: true,
       message: 'Setoran progres tabungan berhasil ditambahkan.',
-      data: { savings_goal: formatGoalRow(result.rows[0]) },
+      data: { savings_goal: formatGoalRow(goal) },
     });
   } catch (err) {
     console.error('depositSavingsGoal error:', err);
@@ -188,11 +205,10 @@ const deleteSavingsGoal = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Format ID target tabungan tidak valid.' });
     }
 
-    const result = await db.query(
-      'DELETE FROM savings_goals WHERE id = $1 AND user_id = $2 RETURNING id',
-      [id, req.user.id]
-    );
-    if (result.rows.length === 0) {
+    const deletedCount = await SavingsGoal.destroy({
+      where: { id, user_id: req.user.id },
+    });
+    if (deletedCount === 0) {
       return res.status(404).json({ success: false, message: 'Target tabungan tidak ditemukan.' });
     }
 
@@ -205,6 +221,7 @@ const deleteSavingsGoal = async (req, res) => {
 
 module.exports = {
   getSavingsGoals,
+  getSavingsGoalById,
   createSavingsGoal,
   updateSavingsGoal,
   depositSavingsGoal,

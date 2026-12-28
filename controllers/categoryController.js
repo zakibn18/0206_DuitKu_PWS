@@ -1,9 +1,27 @@
-const db = require('../config/db');
+const { Op } = require('sequelize');
+const { Category } = require('../models');
 const { isValidUuid } = require('../utils/validators');
 
 const ALLOWED_CATEGORY_TYPES = ['income', 'expense'];
 const DEFAULT_ICON = 'category';
 const DEFAULT_COLOR = '#546E7A';
+
+const getPgErrorCode = (err) => err?.parent?.code || err?.original?.code || err?.code;
+
+const formatCategory = (category) => {
+  const plain = category.toJSON ? category.toJSON() : category;
+  return {
+    id: plain.id,
+    user_id: plain.user_id,
+    is_default: plain.user_id === null,
+    name: plain.name,
+    type: plain.type,
+    icon: plain.icon,
+    color: plain.color,
+    created_at: plain.created_at,
+    updated_at: plain.updated_at,
+  };
+};
 
 /**
  * Validate category input fields for create or update.
@@ -61,16 +79,14 @@ const validateCategoryPayload = ({ name, type, icon, color }, isUpdate = false) 
  * Verify that a category exists and is owned by the current user (not a global default).
  */
 const getMutableUserCategory = async (categoryId, userId) => {
-  const result = await db.query(
-    'SELECT id, user_id, name, type, icon, color FROM categories WHERE id = $1',
-    [categoryId]
-  );
+  const category = await Category.findByPk(categoryId, {
+    attributes: ['id', 'user_id', 'name', 'type', 'icon', 'color'],
+  });
 
-  if (result.rows.length === 0) {
+  if (!category) {
     return { status: 404, error: 'Kategori tidak ditemukan.' };
   }
 
-  const category = result.rows[0];
   if (category.user_id === null) {
     return {
       status: 403,
@@ -106,40 +122,32 @@ const getCategories = async (req, res) => {
       });
     }
 
-    const params = [userId];
-    let queryText = `
-      SELECT
-        id,
-        user_id,
-        (user_id IS NULL) AS is_default,
-        name,
-        type,
-        icon,
-        color,
-        created_at,
-        updated_at
-      FROM categories
-      WHERE (user_id IS NULL OR user_id = $1)
-    `;
+    const where = {
+      [Op.or]: [{ user_id: null }, { user_id: userId }],
+    };
 
     if (typeFilter.length > 0) {
-      params.push(typeFilter);
-      queryText += ` AND type = $${params.length}`;
+      where.type = typeFilter;
     }
 
     if (search.length > 0) {
-      params.push(`%${search}%`);
-      queryText += ` AND name ILIKE $${params.length}`;
+      where.name = { [Op.iLike]: `%${search}%` };
     }
 
-    queryText += ' ORDER BY (user_id IS NULL) DESC, type ASC, name ASC';
-
-    const result = await db.query(queryText, params);
+    const rows = await Category.findAll({
+      where,
+      attributes: ['id', 'user_id', 'name', 'type', 'icon', 'color', 'created_at', 'updated_at'],
+      order: [
+        [Category.sequelize.literal('(user_id IS NULL)'), 'DESC'],
+        ['type', 'ASC'],
+        ['name', 'ASC'],
+      ],
+    });
 
     return res.status(200).json({
       success: true,
       data: {
-        categories: result.rows,
+        categories: rows.map(formatCategory),
       },
     });
   } catch (err) {
@@ -165,23 +173,15 @@ const getCategoryById = async (req, res) => {
       });
     }
 
-    const result = await db.query(
-      `SELECT
-         id,
-         user_id,
-         (user_id IS NULL) AS is_default,
-         name,
-         type,
-         icon,
-         color,
-         created_at,
-         updated_at
-       FROM categories
-       WHERE id = $1 AND (user_id IS NULL OR user_id = $2)`,
-      [id, req.user.id]
-    );
+    const category = await Category.findOne({
+      where: {
+        id,
+        [Op.or]: [{ user_id: null }, { user_id: req.user.id }],
+      },
+      attributes: ['id', 'user_id', 'name', 'type', 'icon', 'color', 'created_at', 'updated_at'],
+    });
 
-    if (result.rows.length === 0) {
+    if (!category) {
       return res.status(404).json({
         success: false,
         message: 'Kategori tidak ditemukan.',
@@ -191,7 +191,7 @@ const getCategoryById = async (req, res) => {
     return res.status(200).json({
       success: true,
       data: {
-        category: result.rows[0],
+        category: formatCategory(category),
       },
     });
   } catch (err) {
@@ -219,18 +219,19 @@ const createCategory = async (req, res) => {
 
     const { name, type, icon, color } = validation.data;
 
-    const result = await db.query(
-      `INSERT INTO categories (user_id, name, type, icon, color)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING id, user_id, (user_id IS NULL) AS is_default, name, type, icon, color, created_at, updated_at`,
-      [req.user.id, name, type, icon, color]
-    );
+    const category = await Category.create({
+      user_id: req.user.id,
+      name,
+      type,
+      icon,
+      color,
+    });
 
     return res.status(201).json({
       success: true,
       message: 'Kategori kustom berhasil ditambahkan.',
       data: {
-        category: result.rows[0],
+        category: formatCategory(category),
       },
     });
   } catch (err) {
@@ -274,24 +275,18 @@ const updateCategory = async (req, res) => {
     }
 
     const current = check.category;
-    const nextName = validation.data.name ?? current.name;
-    const nextType = validation.data.type ?? current.type;
-    const nextIcon = validation.data.icon ?? current.icon;
-    const nextColor = validation.data.color ?? current.color;
-
-    const result = await db.query(
-      `UPDATE categories
-       SET name = $1, type = $2, icon = $3, color = $4
-       WHERE id = $5 AND user_id = $6
-       RETURNING id, user_id, (user_id IS NULL) AS is_default, name, type, icon, color, created_at, updated_at`,
-      [nextName, nextType, nextIcon, nextColor, id, req.user.id]
-    );
+    await current.update({
+      name: validation.data.name ?? current.name,
+      type: validation.data.type ?? current.type,
+      icon: validation.data.icon ?? current.icon,
+      color: validation.data.color ?? current.color,
+    });
 
     return res.status(200).json({
       success: true,
       message: 'Kategori berhasil diperbarui.',
       data: {
-        category: result.rows[0],
+        category: formatCategory(current),
       },
     });
   } catch (err) {
@@ -326,17 +321,14 @@ const deleteCategory = async (req, res) => {
       });
     }
 
-    await db.query(
-      'DELETE FROM categories WHERE id = $1 AND user_id = $2',
-      [id, req.user.id]
-    );
+    await check.category.destroy();
 
     return res.status(200).json({
       success: true,
       message: 'Kategori berhasil dihapus.',
     });
   } catch (err) {
-    if (err.code === '23503') {
+    if (err.name === 'SequelizeForeignKeyConstraintError' || getPgErrorCode(err) === '23503') {
       return res.status(409).json({
         success: false,
         message: 'Kategori tidak dapat dihapus karena masih digunakan oleh transaksi.',

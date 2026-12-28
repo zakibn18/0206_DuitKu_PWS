@@ -1,9 +1,11 @@
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
-const db = require('../config/db');
+const { User } = require('../models');
 
 const SALT_ROUNDS = 10;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const getPgErrorCode = (err) => err?.parent?.code || err?.original?.code || err?.code;
 
 const generateAccessToken = (user) => {
   return jwt.sign(
@@ -67,12 +69,12 @@ const register = async (req, res) => {
     const normalizedName = name.trim();
     const normalizedEmail = email.trim().toLowerCase();
 
-    const existingUser = await db.query(
-      'SELECT id FROM users WHERE email = $1',
-      [normalizedEmail]
-    );
+    const existingUser = await User.findOne({
+      where: { email: normalizedEmail },
+      attributes: ['id'],
+    });
 
-    if (existingUser.rows.length > 0) {
+    if (existingUser) {
       return res.status(409).json({
         success: false,
         message: 'Email sudah terdaftar.',
@@ -81,22 +83,29 @@ const register = async (req, res) => {
 
     const passwordHash = await bcrypt.hash(password, SALT_ROUNDS);
 
-    const insertResult = await db.query(
-      `INSERT INTO users (name, email, password_hash, role)
-       VALUES ($1, $2, $3, 'user')
-       RETURNING id, name, email, role, is_active, created_at`,
-      [normalizedName, normalizedEmail, passwordHash]
-    );
+    const created = await User.create({
+      name: normalizedName,
+      email: normalizedEmail,
+      password_hash: passwordHash,
+      role: 'user',
+    });
 
     return res.status(201).json({
       success: true,
       message: 'Registrasi berhasil. Silakan masuk dengan akun Anda.',
       data: {
-        user: insertResult.rows[0],
+        user: {
+          id: created.id,
+          name: created.name,
+          email: created.email,
+          role: created.role,
+          is_active: created.is_active,
+          created_at: created.created_at,
+        },
       },
     });
   } catch (err) {
-    if (err.code === '23505') {
+    if (err.name === 'SequelizeUniqueConstraintError' || getPgErrorCode(err) === '23505') {
       return res.status(409).json({
         success: false,
         message: 'Email sudah terdaftar.',
@@ -128,19 +137,18 @@ const login = async (req, res) => {
 
     const normalizedEmail = email.trim().toLowerCase();
 
-    const result = await db.query(
-      'SELECT id, name, email, password_hash, role, is_active FROM users WHERE email = $1',
-      [normalizedEmail]
-    );
+    const user = await User.findOne({
+      where: { email: normalizedEmail },
+      attributes: ['id', 'name', 'email', 'password_hash', 'role', 'is_active'],
+    });
 
-    if (result.rows.length === 0) {
+    if (!user) {
       return res.status(401).json({
         success: false,
         message: 'Email atau kata sandi salah.',
       });
     }
 
-    const user = result.rows[0];
     const isPasswordValid = await bcrypt.compare(password, user.password_hash);
 
     if (!isPasswordValid) {
@@ -215,19 +223,17 @@ const refresh = async (req, res) => {
       });
     }
 
-    const result = await db.query(
-      'SELECT id, name, email, role, is_active FROM users WHERE id = $1',
-      [decoded.id]
-    );
+    const user = await User.findByPk(decoded.id, {
+      attributes: ['id', 'name', 'email', 'role', 'is_active'],
+    });
 
-    if (result.rows.length === 0) {
+    if (!user) {
       return res.status(401).json({
         success: false,
         message: 'Pengguna tidak ditemukan.',
       });
     }
 
-    const user = result.rows[0];
     if (!user.is_active) {
       return res.status(403).json({
         success: false,

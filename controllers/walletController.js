@@ -1,7 +1,18 @@
-const db = require('../config/db');
+const { Op } = require('sequelize');
+const { Wallet } = require('../models');
 const { isValidUuid } = require('../utils/validators');
 
 const ALLOWED_WALLET_TYPES = ['Tunai', 'Bank', 'E-Wallet', 'Lainnya'];
+
+const getPgErrorCode = (err) => err?.parent?.code || err?.original?.code || err?.code;
+
+const formatWallet = (wallet) => {
+  const plain = wallet.toJSON ? wallet.toJSON() : wallet;
+  return {
+    ...plain,
+    balance: Number(plain.balance),
+  };
+};
 
 /**
  * Validate wallet input fields for create or update.
@@ -50,30 +61,26 @@ const validateWalletPayload = ({ name, type, balance }, isUpdate = false) => {
  */
 const getWallets = async (req, res) => {
   try {
-    const userId = req.user.id;
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
-
-    const params = [userId];
-    let queryText = `
-      SELECT id, user_id, name, type, balance::float8 AS balance, created_at, updated_at
-      FROM wallets
-      WHERE user_id = $1
-    `;
+    const where = { user_id: req.user.id };
 
     if (search.length > 0) {
-      params.push(`%${search}%`);
-      queryText += ` AND name ILIKE $${params.length}`;
+      where.name = { [Op.iLike]: `%${search}%` };
     }
 
-    queryText += ' ORDER BY created_at ASC';
+    const rows = await Wallet.findAll({
+      where,
+      attributes: ['id', 'user_id', 'name', 'type', 'balance', 'created_at', 'updated_at'],
+      order: [['created_at', 'ASC']],
+    });
 
-    const result = await db.query(queryText, params);
-    const totalBalance = result.rows.reduce((sum, wallet) => sum + Number(wallet.balance), 0);
+    const wallets = rows.map(formatWallet);
+    const totalBalance = wallets.reduce((sum, wallet) => sum + wallet.balance, 0);
 
     return res.status(200).json({
       success: true,
       data: {
-        wallets: result.rows,
+        wallets,
         total_balance: totalBalance,
       },
     });
@@ -100,14 +107,12 @@ const getWalletById = async (req, res) => {
       });
     }
 
-    const result = await db.query(
-      `SELECT id, user_id, name, type, balance::float8 AS balance, created_at, updated_at
-       FROM wallets
-       WHERE id = $1 AND user_id = $2`,
-      [id, req.user.id]
-    );
+    const wallet = await Wallet.findOne({
+      where: { id, user_id: req.user.id },
+      attributes: ['id', 'user_id', 'name', 'type', 'balance', 'created_at', 'updated_at'],
+    });
 
-    if (result.rows.length === 0) {
+    if (!wallet) {
       return res.status(404).json({
         success: false,
         message: 'Dompet tidak ditemukan.',
@@ -117,7 +122,7 @@ const getWalletById = async (req, res) => {
     return res.status(200).json({
       success: true,
       data: {
-        wallet: result.rows[0],
+        wallet: formatWallet(wallet),
       },
     });
   } catch (err) {
@@ -145,18 +150,18 @@ const createWallet = async (req, res) => {
 
     const { name, type, balance } = validation.data;
 
-    const result = await db.query(
-      `INSERT INTO wallets (user_id, name, type, balance)
-       VALUES ($1, $2, $3, $4)
-       RETURNING id, user_id, name, type, balance::float8 AS balance, created_at, updated_at`,
-      [req.user.id, name, type, balance]
-    );
+    const wallet = await Wallet.create({
+      user_id: req.user.id,
+      name,
+      type,
+      balance,
+    });
 
     return res.status(201).json({
       success: true,
       message: 'Dompet berhasil ditambahkan.',
       data: {
-        wallet: result.rows[0],
+        wallet: formatWallet(wallet),
       },
     });
   } catch (err) {
@@ -182,12 +187,11 @@ const updateWallet = async (req, res) => {
       });
     }
 
-    const existing = await db.query(
-      'SELECT id, name, type, balance::float8 AS balance FROM wallets WHERE id = $1 AND user_id = $2',
-      [id, req.user.id]
-    );
+    const wallet = await Wallet.findOne({
+      where: { id, user_id: req.user.id },
+    });
 
-    if (existing.rows.length === 0) {
+    if (!wallet) {
       return res.status(404).json({
         success: false,
         message: 'Dompet tidak ditemukan.',
@@ -202,24 +206,17 @@ const updateWallet = async (req, res) => {
       });
     }
 
-    const current = existing.rows[0];
-    const nextName = validation.data.name ?? current.name;
-    const nextType = validation.data.type ?? current.type;
-    const nextBalance = validation.data.balance ?? current.balance;
-
-    const result = await db.query(
-      `UPDATE wallets
-       SET name = $1, type = $2, balance = $3
-       WHERE id = $4 AND user_id = $5
-       RETURNING id, user_id, name, type, balance::float8 AS balance, created_at, updated_at`,
-      [nextName, nextType, nextBalance, id, req.user.id]
-    );
+    await wallet.update({
+      name: validation.data.name ?? wallet.name,
+      type: validation.data.type ?? wallet.type,
+      balance: validation.data.balance ?? Number(wallet.balance),
+    });
 
     return res.status(200).json({
       success: true,
       message: 'Dompet berhasil diperbarui.',
       data: {
-        wallet: result.rows[0],
+        wallet: formatWallet(wallet),
       },
     });
   } catch (err) {
@@ -245,12 +242,11 @@ const deleteWallet = async (req, res) => {
       });
     }
 
-    const result = await db.query(
-      'DELETE FROM wallets WHERE id = $1 AND user_id = $2 RETURNING id',
-      [id, req.user.id]
-    );
+    const deletedCount = await Wallet.destroy({
+      where: { id, user_id: req.user.id },
+    });
 
-    if (result.rows.length === 0) {
+    if (deletedCount === 0) {
       return res.status(404).json({
         success: false,
         message: 'Dompet tidak ditemukan.',
@@ -262,7 +258,7 @@ const deleteWallet = async (req, res) => {
       message: 'Dompet berhasil dihapus.',
     });
   } catch (err) {
-    if (err.code === '23503') {
+    if (err.name === 'SequelizeForeignKeyConstraintError' || getPgErrorCode(err) === '23503') {
       return res.status(409).json({
         success: false,
         message: 'Dompet tidak dapat dihapus karena masih memiliki transaksi terkait.',
