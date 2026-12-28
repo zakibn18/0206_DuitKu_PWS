@@ -1,5 +1,5 @@
 const jwt = require('jsonwebtoken');
-const db = require('../config/db');
+const { User } = require('../models');
 
 /**
  * Middleware to verify JWT Access Token from Authorization Bearer header.
@@ -25,19 +25,17 @@ const verifyToken = async (req, res, next) => {
 
     const decoded = jwt.verify(token, process.env.JWT_ACCESS_SECRET);
 
-    const result = await db.query(
-      'SELECT id, name, email, role, is_active FROM users WHERE id = $1',
-      [decoded.id]
-    );
+    const user = await User.findByPk(decoded.id, {
+      attributes: ['id', 'name', 'email', 'role', 'is_active'],
+    });
 
-    if (result.rows.length === 0) {
+    if (!user) {
       return res.status(401).json({
         success: false,
         message: 'Pengguna tidak ditemukan.',
       });
     }
 
-    const user = result.rows[0];
     if (!user.is_active) {
       return res.status(403).json({
         success: false,
