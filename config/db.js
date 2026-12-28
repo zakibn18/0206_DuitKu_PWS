@@ -1,10 +1,12 @@
 const { Sequelize } = require('sequelize');
+const pg = require('pg');
 require('dotenv').config();
 
 const isSslEnabled = process.env.DB_SSL === 'true';
 
 const commonOptions = {
   dialect: 'postgres',
+  dialectModule: pg,
   logging: false,
   dialectOptions: isSslEnabled
     ? {
