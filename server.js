@@ -1,8 +1,10 @@
 const express = require('express');
 const cors = require('cors');
+const swaggerUi = require('swagger-ui-express');
 require('dotenv').config();
 
 const db = require('./config/db');
+const swaggerSpec = require('./config/swagger');
 const authRoutes = require('./routes/authRoutes');
 const walletRoutes = require('./routes/walletRoutes');
 const categoryRoutes = require('./routes/categoryRoutes');
@@ -23,6 +25,16 @@ app.use((req, res, next) => {
   next();
 });
 
+// Root endpoint
+app.get('/', (req, res) => {
+  res.status(200).json({
+    success: true,
+    message: 'Selamat datang di DuitKu REST API.',
+    health: '/api/health',
+    docs: '/api-docs',
+  });
+});
+
 // Health check endpoint
 app.get('/api/health', (req, res) => {
   res.status(200).json({
@@ -30,6 +42,25 @@ app.get('/api/health', (req, res) => {
     message: 'DuitKu API is running.',
   });
 });
+
+// Swagger / OpenAPI Documentation
+app.get('/api-docs.json', (req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.status(200).json(swaggerSpec);
+});
+
+app.use(
+  '/api-docs',
+  swaggerUi.serve,
+  swaggerUi.setup(swaggerSpec, {
+    customSiteTitle: 'DuitKu API Docs',
+    customCssUrl: 'https://unpkg.com/swagger-ui-dist@5.17.14/swagger-ui.css',
+    customJs: [
+      'https://unpkg.com/swagger-ui-dist@5.17.14/swagger-ui-bundle.js',
+      'https://unpkg.com/swagger-ui-dist@5.17.14/swagger-ui-standalone-preset.js',
+    ],
+  })
+);
 
 // Routes
 app.use('/api/auth', authRoutes);
@@ -50,6 +81,13 @@ app.use((req, res) => {
 
 // Global error handler
 app.use((err, req, res, next) => {
+  if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
+    return res.status(400).json({
+      success: false,
+      message: 'Format JSON pada request body tidak valid.',
+    });
+  }
+
   console.error('Unhandled error:', err);
   res.status(err.status || 500).json({
     success: false,
@@ -57,10 +95,25 @@ app.use((err, req, res, next) => {
   });
 });
 
+const validateRequiredEnv = () => {
+  const required = ['JWT_ACCESS_SECRET', 'JWT_REFRESH_SECRET'];
+  const missing = required.filter((key) => !process.env[key]);
+  if (missing.length > 0) {
+    throw new Error(`Environment variable wajib belum diatur: ${missing.join(', ')}`);
+  }
+};
+
 if (require.main === module) {
+  try {
+    validateRequiredEnv();
+  } catch (err) {
+    console.error(err.message);
+    process.exit(1);
+  }
+
   db.testConnection()
     .then(() => {
-      console.log('Connected to PostgreSQL database.');
+      console.log('Connected to PostgreSQL database via Sequelize.');
       app.listen(PORT, () => {
         console.log(`DuitKu server listening on port ${PORT}`);
       });
