@@ -1,5 +1,6 @@
 const express = require('express');
 const cors = require('cors');
+const path = require('path');
 const swaggerUi = require('swagger-ui-express');
 require('dotenv').config();
 
@@ -12,6 +13,7 @@ const transactionRoutes = require('./routes/transactionRoutes');
 const budgetRoutes = require('./routes/budgetRoutes');
 const savingsGoalRoutes = require('./routes/savingsGoalRoutes');
 const adminRoutes = require('./routes/adminRoutes');
+const chatRoutes = require('./routes/chatRoutes');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -32,7 +34,13 @@ app.get('/', (req, res) => {
     message: 'Selamat datang di DuitKu REST API.',
     health: '/api/health',
     docs: '/api-docs',
+    chatbot: '/chatbot',
   });
+});
+
+// Chatbot web page
+app.get('/chatbot', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'chatbot.html'));
 });
 
 // Health check endpoint
@@ -70,6 +78,7 @@ app.use('/api/transactions', transactionRoutes);
 app.use('/api/budgets', budgetRoutes);
 app.use('/api/savings-goals', savingsGoalRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/chat', chatRoutes);
 
 // 404 handler
 app.use((req, res) => {

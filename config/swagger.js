@@ -25,6 +25,7 @@ const swaggerSpec = {
     { name: 'Budgets', description: 'CRUDS anggaran bulanan per kategori pengeluaran' },
     { name: 'Savings Goals', description: 'CRUDS target tabungan dan pencatatan setoran progres' },
     { name: 'Admin', description: 'Statistik sistem, kategori default global, dan status akun pengguna (khusus role admin)' },
+    { name: 'Chatbot', description: 'Asisten keuangan cerdas berbasis data DuitKu milik pengguna' },
   ],
   components: {
     securitySchemes: {
@@ -1467,6 +1468,54 @@ const swaggerSpec = {
           401: { $ref: '#/components/responses/Unauthorized' },
           403: { $ref: '#/components/responses/Forbidden' },
           404: { $ref: '#/components/responses/NotFound' },
+        },
+      },
+    },
+    '/api/chat': {
+      post: {
+        tags: ['Chatbot'],
+        summary: 'Kirim pesan ke asisten keuangan DuitKu',
+        security: [{ bearerAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['message'],
+                properties: {
+                  message: { type: 'string', maxLength: 500, example: 'Berapa total saldo saya?' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          200: {
+            description: 'Balasan chatbot berdasarkan data keuangan pengguna',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    success: { type: 'boolean', example: true },
+                    data: {
+                      type: 'object',
+                      properties: {
+                        reply: { type: 'string' },
+                        mode: { type: 'string', enum: ['ai', 'rule-based'], example: 'ai' },
+                        intent: { type: 'string', example: 'wallets' },
+                        suggestions: { type: 'array', items: { type: 'string' } },
+                        timestamp: { type: 'string', format: 'date-time' },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          400: { $ref: '#/components/responses/BadRequest' },
+          401: { $ref: '#/components/responses/Unauthorized' },
         },
       },
     },

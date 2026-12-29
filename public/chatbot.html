@@ -1,0 +1,659 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DuitKu Assistant — Chatbot Keuangan</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --panel-2: #334155;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --primary: #10b981;
+      --primary-hover: #059669;
+      --danger: #ef4444;
+      --bot-bg: #1e293b;
+      --user-bg: #059669;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top, #1e293b 0%, var(--bg) 55%);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+
+    .app {
+      width: 100%;
+      max-width: 780px;
+      height: calc(100vh - 32px);
+      max-height: 820px;
+      background: rgba(15, 23, 42, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+    }
+
+    header {
+      padding: 16px 20px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .avatar {
+      width: 40px;
+      height: 40px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #10b981, #047857);
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 16px;
+      flex-shrink: 0;
+    }
+
+    .brand h1 {
+      font-size: 16px;
+      font-weight: 600;
+    }
+
+    .brand p {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    a.link-btn,
+    button {
+      font-family: inherit;
+      font-size: 13px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      padding: 7px 12px;
+      cursor: pointer;
+      text-decoration: none;
+      transition: background 0.15s ease, opacity 0.15s ease;
+    }
+
+    a.link-btn:hover,
+    button:hover {
+      background: #475569;
+    }
+
+    button.primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #06281c;
+      font-weight: 600;
+    }
+
+    button.primary:hover {
+      background: var(--primary-hover);
+      color: #ffffff;
+    }
+
+    button.danger {
+      border-color: rgba(239, 68, 68, 0.4);
+      color: #fca5a5;
+      background: rgba(239, 68, 68, 0.12);
+    }
+
+    button.danger:hover {
+      background: rgba(239, 68, 68, 0.25);
+    }
+
+    button:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    /* Auth View */
+    .auth-view {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      overflow-y: auto;
+    }
+
+    .auth-card {
+      width: 100%;
+      max-width: 390px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .auth-card h2 {
+      font-size: 18px;
+    }
+
+    .auth-card p.desc {
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .field label {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    input[type="text"],
+    input[type="email"],
+    input[type="password"] {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      outline: none;
+    }
+
+    input:focus {
+      border-color: var(--primary);
+    }
+
+    .error-box {
+      background: rgba(239, 68, 68, 0.15);
+      border: 1px solid rgba(239, 68, 68, 0.4);
+      color: #fca5a5;
+      font-size: 13px;
+      padding: 9px 12px;
+      border-radius: 8px;
+      display: none;
+    }
+
+    .switch-link {
+      font-size: 13px;
+      color: var(--muted);
+      text-align: center;
+    }
+
+    .switch-link span {
+      color: var(--primary);
+      cursor: pointer;
+      font-weight: 600;
+    }
+
+    /* Chat View */
+    .chat-view {
+      flex: 1;
+      display: none;
+      flex-direction: column;
+      min-height: 0;
+    }
+
+    .messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .msg {
+      max-width: 82%;
+      padding: 11px 14px;
+      border-radius: 14px;
+      font-size: 14px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-wrap: break-word;
+    }
+
+    .msg.bot {
+      align-self: flex-start;
+      background: var(--bot-bg);
+      border: 1px solid var(--border);
+      border-bottom-left-radius: 4px;
+    }
+
+    .msg.user {
+      align-self: flex-end;
+      background: var(--user-bg);
+      color: #ffffff;
+      border-bottom-right-radius: 4px;
+    }
+
+    .msg .meta {
+      margin-top: 4px;
+      font-size: 11px;
+      color: rgba(255, 255, 255, 0.65);
+      text-align: right;
+    }
+
+    .msg.bot .meta {
+      color: var(--muted);
+      text-align: left;
+    }
+
+    .suggestions {
+      padding: 8px 16px 4px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      border-top: 1px solid rgba(51, 65, 85, 0.6);
+      background: rgba(30, 41, 59, 0.4);
+    }
+
+    .chip {
+      font-size: 12px;
+      padding: 6px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: #cbd5e1;
+      cursor: pointer;
+    }
+
+    .chip:hover {
+      border-color: var(--primary);
+      color: var(--primary);
+      background: rgba(16, 185, 129, 0.1);
+    }
+
+    .composer {
+      padding: 12px 16px 16px;
+      background: var(--panel);
+      border-top: 1px solid var(--border);
+      display: flex;
+      gap: 8px;
+    }
+
+    .composer input {
+      flex: 1;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div class="brand">
+        <div class="avatar">DK</div>
+        <div>
+          <h1>DuitKu Assistant</h1>
+          <p id="userSubtitle">Chatbot Asisten Keuangan Pribadi</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <a class="link-btn" href="/api-docs" target="_blank" rel="noopener">Swagger UI</a>
+        <button id="logoutBtn" class="danger hidden" type="button">Logout</button>
+      </div>
+    </header>
+
+    <!-- Auth Panel -->
+    <div id="authView" class="auth-view">
+      <form id="authForm" class="auth-card">
+        <h2 id="authTitle">Masuk ke DuitKu</h2>
+        <p class="desc" id="authDesc">Login terlebih dahulu agar chatbot dapat membaca saldo, transaksi, anggaran, dan target tabungan milik akunmu secara langsung.</p>
+
+        <div id="authError" class="error-box"></div>
+
+        <div id="nameField" class="field hidden">
+          <label for="nameInput">Nama Lengkap</label>
+          <input id="nameInput" type="text" placeholder="Contoh: Zaky Ibnu" />
+        </div>
+
+        <div class="field">
+          <label for="emailInput">Email</label>
+          <input id="emailInput" type="email" placeholder="nama@email.com" required />
+        </div>
+
+        <div class="field">
+          <label for="passwordInput">Kata Sandi</label>
+          <input id="passwordInput" type="password" placeholder="Minimal 6 karakter" required />
+        </div>
+
+        <button id="authSubmit" class="primary" type="submit">Masuk</button>
+
+        <p class="switch-link">
+          <span id="switchText">Belum punya akun?</span>
+          <span id="switchModeBtn">Daftar</span>
+        </p>
+      </form>
+    </div>
+
+    <!-- Chat Panel -->
+    <div id="chatView" class="chat-view">
+      <div id="messages" class="messages"></div>
+      <div id="suggestions" class="suggestions"></div>
+      <form id="chatForm" class="composer">
+        <input id="chatInput" type="text" maxlength="500" placeholder="Tanyakan saldo, anggaran, tabungan, atau transaksi..." autocomplete="off" />
+        <button id="sendBtn" class="primary" type="submit">Kirim</button>
+      </form>
+    </div>
+  </div>
+
+  <script>
+    const TOKEN_KEY = 'duitku_access_token';
+    const REFRESH_KEY = 'duitku_refresh_token';
+    const USER_KEY = 'duitku_user';
+
+    const DEFAULT_SUGGESTIONS = [
+      'Berapa total saldo saya?',
+      'Ringkasan keuangan bulan ini',
+      'Bagaimana status anggaran saya?',
+      'Lihat target tabungan',
+      '5 transaksi terakhir',
+    ];
+
+    const authView = document.getElementById('authView');
+    const chatView = document.getElementById('chatView');
+    const authForm = document.getElementById('authForm');
+    const authTitle = document.getElementById('authTitle');
+    const authDesc = document.getElementById('authDesc');
+    const authError = document.getElementById('authError');
+    const nameField = document.getElementById('nameField');
+    const nameInput = document.getElementById('nameInput');
+    const emailInput = document.getElementById('emailInput');
+    const passwordInput = document.getElementById('passwordInput');
+    const authSubmit = document.getElementById('authSubmit');
+    const switchText = document.getElementById('switchText');
+    const switchModeBtn = document.getElementById('switchModeBtn');
+    const logoutBtn = document.getElementById('logoutBtn');
+    const userSubtitle = document.getElementById('userSubtitle');
+    const messagesEl = document.getElementById('messages');
+    const suggestionsEl = document.getElementById('suggestions');
+    const chatForm = document.getElementById('chatForm');
+    const chatInput = document.getElementById('chatInput');
+    const sendBtn = document.getElementById('sendBtn');
+
+    let isRegisterMode = false;
+
+    const getTime = () =>
+      new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+
+    const showAuthError = (msg) => {
+      authError.textContent = msg;
+      authError.style.display = 'block';
+    };
+
+    const clearAuthError = () => {
+      authError.textContent = '';
+      authError.style.display = 'none';
+    };
+
+    const addMessage = (text, role, label) => {
+      const div = document.createElement('div');
+      div.className = `msg ${role}`;
+      div.textContent = text;
+
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      meta.textContent = label ? `${getTime()} · ${label}` : getTime();
+      div.appendChild(meta);
+
+      messagesEl.appendChild(div);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+      return div;
+    };
+
+    const renderSuggestions = (items = DEFAULT_SUGGESTIONS) => {
+      suggestionsEl.innerHTML = '';
+      items.forEach((label) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'chip';
+        btn.textContent = label;
+        btn.addEventListener('click', () => sendMessage(label));
+        suggestionsEl.appendChild(btn);
+      });
+    };
+
+    const showChatView = (user) => {
+      authView.style.display = 'none';
+      chatView.style.display = 'flex';
+      logoutBtn.classList.remove('hidden');
+      userSubtitle.textContent = user ? `${user.name} (${user.email})` : 'Terhubung ke DuitKu API';
+
+      if (messagesEl.children.length === 0) {
+        addMessage(
+          `Halo${user?.name ? ' ' + user.name : ''}! Saya asisten keuangan DuitKu.\nSilakan pilih pertanyaan cepat di bawah atau ketik pertanyaanmu sendiri.`,
+          'bot'
+        );
+      }
+      renderSuggestions(DEFAULT_SUGGESTIONS);
+      chatInput.focus();
+    };
+
+    const showAuthView = () => {
+      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(REFRESH_KEY);
+      localStorage.removeItem(USER_KEY);
+      chatView.style.display = 'none';
+      authView.style.display = 'flex';
+      logoutBtn.classList.add('hidden');
+      userSubtitle.textContent = 'Chatbot Asisten Keuangan Pribadi';
+      messagesEl.innerHTML = '';
+    };
+
+    const tryRefreshToken = async () => {
+      const refreshToken = localStorage.getItem(REFRESH_KEY);
+      if (!refreshToken) return null;
+
+      try {
+        const res = await fetch('/api/auth/refresh', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refresh_token: refreshToken }),
+        });
+        const data = await res.json();
+        if (res.ok && data.success && data.data?.access_token) {
+          localStorage.setItem(TOKEN_KEY, data.data.access_token);
+          return data.data.access_token;
+        }
+      } catch (_) {}
+      return null;
+    };
+
+    const sendMessage = async (text) => {
+      const message = (text ?? chatInput.value).trim();
+      if (!message) return;
+
+      chatInput.value = '';
+      addMessage(message, 'user');
+      sendBtn.disabled = true;
+
+      const typingEl = addMessage('Sedang mengecek data keuanganmu...', 'bot');
+
+      try {
+        let token = localStorage.getItem(TOKEN_KEY);
+        let res = await fetch('/api/chat', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ message }),
+        });
+
+        if (res.status === 401) {
+          token = await tryRefreshToken();
+          if (token) {
+            res = await fetch('/api/chat', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({ message }),
+            });
+          } else {
+            typingEl.remove();
+            showAuthView();
+            showAuthError('Sesi kamu sudah berakhir. Silakan login kembali.');
+            return;
+          }
+        }
+
+        const data = await res.json();
+        typingEl.remove();
+
+        if (!res.ok || !data.success) {
+          addMessage(data.message || 'Gagal memproses pesan.', 'bot');
+        } else {
+          const modeLabel = data.data.mode === 'ai' ? 'AI' : 'Rule-based';
+          addMessage(data.data.reply, 'bot', modeLabel);
+          if (Array.isArray(data.data.suggestions)) {
+            renderSuggestions(data.data.suggestions);
+          }
+        }
+      } catch (err) {
+        typingEl.remove();
+        addMessage('Tidak dapat terhubung ke server. Periksa koneksi lalu coba lagi.', 'bot');
+      } finally {
+        sendBtn.disabled = false;
+        chatInput.focus();
+      }
+    };
+
+    switchModeBtn.addEventListener('click', () => {
+      isRegisterMode = !isRegisterMode;
+      clearAuthError();
+      if (isRegisterMode) {
+        authTitle.textContent = 'Daftar Akun DuitKu';
+        authDesc.textContent = 'Buat akun baru untuk mulai memakai asisten keuangan DuitKu.';
+        nameField.classList.remove('hidden');
+        nameInput.required = true;
+        authSubmit.textContent = 'Daftar';
+        switchText.textContent = 'Sudah punya akun?';
+        switchModeBtn.textContent = 'Masuk';
+      } else {
+        authTitle.textContent = 'Masuk ke DuitKu';
+        authDesc.textContent = 'Login terlebih dahulu agar chatbot dapat membaca saldo, transaksi, anggaran, dan target tabungan milik akunmu secara langsung.';
+        nameField.classList.add('hidden');
+        nameInput.required = false;
+        authSubmit.textContent = 'Masuk';
+        switchText.textContent = 'Belum punya akun?';
+        switchModeBtn.textContent = 'Daftar';
+      }
+    });
+
+    authForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      clearAuthError();
+      authSubmit.disabled = true;
+
+      const email = emailInput.value.trim();
+      const password = passwordInput.value;
+      const name = nameInput.value.trim();
+
+      try {
+        if (isRegisterMode) {
+          const regRes = await fetch('/api/auth/register', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name, email, password }),
+          });
+          const regData = await regRes.json();
+          if (!regRes.ok || !regData.success) {
+            showAuthError(regData.message || 'Registrasi gagal.');
+            return;
+          }
+          // Auto login after register
+          isRegisterMode = false;
+          switchModeBtn.click();
+          switchModeBtn.click();
+          nameField.classList.add('hidden');
+          nameInput.required = false;
+          authTitle.textContent = 'Masuk ke DuitKu';
+          authSubmit.textContent = 'Masuk';
+        }
+
+        const loginRes = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password }),
+        });
+        const loginData = await loginRes.json();
+
+        if (!loginRes.ok || !loginData.success) {
+          showAuthError(loginData.message || 'Email atau kata sandi salah.');
+          return;
+        }
+
+        localStorage.setItem(TOKEN_KEY, loginData.data.access_token);
+        localStorage.setItem(REFRESH_KEY, loginData.data.refresh_token);
+        localStorage.setItem(USER_KEY, JSON.stringify(loginData.data.user));
+        showChatView(loginData.data.user);
+      } catch (err) {
+        showAuthError('Gagal menghubungi server.');
+      } finally {
+        authSubmit.disabled = false;
+      }
+    });
+
+    chatForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      sendMessage();
+    });
+
+    logoutBtn.addEventListener('click', () => {
+      showAuthView();
+    });
+
+    // Init session from localStorage
+    const savedToken = localStorage.getItem(TOKEN_KEY);
+    if (savedToken) {
+      let savedUser = null;
+      try {
+        savedUser = JSON.parse(localStorage.getItem(USER_KEY) || 'null');
+      } catch (_) {}
+      showChatView(savedUser);
+    }
+  </script>
+</body>
+</html>
